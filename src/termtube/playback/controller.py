@@ -31,16 +31,28 @@ class PlaybackSessionResult:
 
 
 def _restore_terminal(fd: int | None, old_termios: list | None) -> None:
+    if fd is not None:
+        try:
+            termios.tcflush(fd, termios.TCIFLUSH)
+        except termios.error:
+            pass
     if fd is not None and old_termios is not None:
         try:
             termios.tcsetattr(fd, termios.TCSADRAIN, old_termios)
         except termios.error:
             pass
-    try:
-        sys.stdout.buffer.write(b"\x1b_Ga=d,d=A,q=2;\x1b\\\x1b[?25h")
-        sys.stdout.buffer.flush()
-    except OSError:
-        pass
+    buf = getattr(sys.stdout, "buffer", None)
+    if buf is not None:
+        try:
+            # Delete Kitty images, disable mouse/focus tracking, reset attrs, show cursor, exit alt-screen
+            buf.write(
+                b"\x1b_Ga=d,d=A,q=2;\x1b\\"
+                b"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1004l"
+                b"\x1b[0m\x1b[?25h\x1b[?1049l"
+            )
+            buf.flush()
+        except OSError:
+            pass
 
 
 async def run_interactive_playback(
@@ -77,7 +89,13 @@ async def run_interactive_playback(
         retries = 0
         while True:
             selected_sub: SubtitleTrack | None = subs[sub_index] if (sub_index is not None and 0 <= sub_index < len(subs)) else None
-            stream = select_stream(media, current_height, hw_caps, audio_only=False)
+            stream = select_stream(
+                media,
+                current_height,
+                hw_caps,
+                audio_only=False,
+                prefer_low_fps=not term_caps.kitty_shm,
+            )
             await mgr.start(
                 stream,
                 hw_caps,
@@ -138,6 +156,7 @@ async def run_interactive_playback(
                                 else:
                                     current_height = heights[0]
                                 start_pos = await mgr.refresh_position()
+                                await mgr.show_osd(f"Switching to {current_height}p...", 1200)
                                 await mgr.stop()
                                 restart_for_res = True
                                 break
@@ -155,7 +174,10 @@ async def run_interactive_playback(
                 start_pos = mgr.state.position
                 continue
             return PlaybackSessionResult("error", error_message=f"mpv exited with code {rc}")
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        await mgr.stop(force=True)
+        return PlaybackSessionResult("user_quit")
     finally:
         signal.signal(signal.SIGWINCH, old_winch)
-        await mgr.stop()
+        await mgr.stop(force=True)
         _restore_terminal(stdin_fd, old_termios)

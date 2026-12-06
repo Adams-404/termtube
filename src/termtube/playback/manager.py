@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import signal
 import tempfile
 from dataclasses import dataclass
 
@@ -57,6 +58,7 @@ def build_mpv_args(
         f"--input-ipc-server={socket_path}",
         "--no-input-terminal",
         "--keep-open=no",
+        "--alang=en,eng,und",
         "--demuxer-max-bytes=32MiB",
         "--demuxer-max-back-bytes=16MiB",
         f"--volume={max(0, min(150, int(volume)))}",
@@ -91,7 +93,13 @@ def build_mpv_args(
                 "--sws-scaler=fast-bilinear",
             ]
         )
-        if term_caps.width_px > 0 and term_caps.height_px > 0:
+        if not term_caps.kitty_shm:
+            # Inline base64 (Konsole) saturates PTY at high FPS/pixel dims; cap to 20fps & <=640x360
+            args.append("--vf=fps=20")
+            w_cap = min(term_caps.width_px or 640, 640)
+            h_cap = min(term_caps.height_px or 360, 360)
+            args.extend([f"--vo-kitty-width={w_cap}", f"--vo-kitty-height={h_cap}"])
+        elif term_caps.width_px > 0 and term_caps.height_px > 0:
             args.extend(
                 [
                     f"--vo-kitty-width={term_caps.width_px}",
@@ -160,6 +168,7 @@ class PlaybackManager:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=stdio_target,
             stderr=asyncio.subprocess.DEVNULL if (suppress_stdio or stream.audio_only) else None,
+            start_new_session=True,
         )
 
         self._ipc = MpvIpcClient(sock_path)
@@ -244,27 +253,40 @@ class PlaybackManager:
         self.state.is_playing = False
         return rc
 
-    async def stop(self) -> None:
+    async def stop(self, force: bool = False) -> None:
         """Gracefully terminate mpv, close IPC, and clean up temp socket dir."""
         if self._ipc is not None:
-            if self._ipc.connected:
+            if not force and self._ipc.connected:
                 try:
-                    await self._ipc.command("quit", timeout=0.5)
+                    await self._ipc.command("quit", timeout=0.3)
                 except MpvIpcError:
                     pass
             await self._ipc.close()
             self._ipc = None
 
         if self._proc is not None and self._proc.returncode is None:
-            try:
-                await asyncio.wait_for(self._proc.wait(), timeout=1.0)
-            except TimeoutError:
-                self._proc.terminate()
+            if force:
                 try:
-                    await asyncio.wait_for(self._proc.wait(), timeout=1.0)
+                    os.killpg(self._proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                await self._proc.wait()
+            else:
+                try:
+                    await asyncio.wait_for(self._proc.wait(), timeout=0.6)
                 except TimeoutError:
-                    self._proc.kill()
-                    await self._proc.wait()
+                    try:
+                        os.killpg(self._proc.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        await asyncio.wait_for(self._proc.wait(), timeout=0.5)
+                    except TimeoutError:
+                        try:
+                            os.killpg(self._proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        await self._proc.wait()
         self._proc = None
         self.state.is_playing = False
 

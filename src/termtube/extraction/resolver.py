@@ -40,6 +40,8 @@ class FormatOption:
     vcodec: str
     acodec: str
     tbr: float | None
+    language: str | None = None
+    format_note: str = ""
 
     @property
     def has_video(self) -> bool:
@@ -130,10 +132,24 @@ def _codec_rank(codec: str, hw_caps: HardwareCapabilities) -> int:
     return 10
 
 
-def _audio_rank(fmt: FormatOption) -> tuple[int, float]:
+def _audio_rank(fmt: FormatOption, preferred_lang: str = "en") -> tuple[int, int, float]:
+    lang = (fmt.language or "").lower()
+    note = fmt.format_note.lower()
+    is_pref = lang == preferred_lang or lang.startswith(f"{preferred_lang}-")
+    is_orig = "original" in note or "default" in note
+
+    if is_pref and is_orig:
+        lang_score = 4
+    elif is_pref:
+        lang_score = 3
+    elif is_orig or not lang:
+        lang_score = 2
+    else:
+        lang_score = 0
+
     ac = fmt.acodec.lower()
     codec_score = 3 if "opus" in ac else (2 if "mp4a" in ac or "aac" in ac else 1)
-    return (codec_score, fmt.tbr or 0.0)
+    return (lang_score, codec_score, fmt.tbr or 0.0)
 
 
 def select_stream(
@@ -141,13 +157,15 @@ def select_stream(
     target_height: int | None,
     hw_caps: HardwareCapabilities,
     audio_only: bool = False,
+    preferred_lang: str = "en",
+    prefer_low_fps: bool = False,
 ) -> SelectedStream:
     """Select the best video + audio stream pair respecting hardware decode capabilities."""
     audio_candidates = [f for f in media.formats if f.has_audio and not f.has_video]
     if not audio_candidates:
         audio_candidates = [f for f in media.formats if f.has_audio]
 
-    best_audio = max(audio_candidates, key=_audio_rank) if audio_candidates else None
+    best_audio = max(audio_candidates, key=lambda f: _audio_rank(f, preferred_lang)) if audio_candidates else None
 
     if audio_only:
         if not best_audio:
@@ -172,13 +190,15 @@ def select_stream(
     else:
         pool = video_candidates
 
-    def _video_score(fmt: FormatOption) -> tuple[int, int, float, float]:
+    def _video_score(fmt: FormatOption) -> tuple[int, int, int, float, float]:
         # 1. Exact or closest height <= target
         h = fmt.height or 0
         # 2. Hardware-accelerated codec rank
         c_rank = _codec_rank(fmt.vcodec, hw_caps)
-        # 3. Prefer <=30fps slightly or higher fps? Higher bitrate/fps tie-breaker
-        return (h, c_rank, fmt.fps or 0.0, fmt.tbr or 0.0)
+        # 3. Avoid >30fps when PTY-bound (e.g. Konsole inline mode)
+        fps_val = fmt.fps or 0.0
+        fps_ok = 1 if (not prefer_low_fps or fps_val <= 30.0) else 0
+        return (h, c_rank, fps_ok, fps_val, fmt.tbr or 0.0)
 
     best_video = max(pool, key=_video_score)
     audio_url = None
@@ -263,6 +283,8 @@ def _resolve_sync(video_url: str) -> ResolvedMedia:
                 vcodec=_normalize_vcodec(f.get("vcodec")),
                 acodec=str(f.get("acodec") or "none"),
                 tbr=float(f["tbr"]) if isinstance(f.get("tbr"), (int, float)) else None,
+                language=str(f["language"]) if f.get("language") else None,
+                format_note=str(f.get("format_note") or ""),
             )
         )
 

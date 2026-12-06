@@ -37,7 +37,10 @@ async def test_tui_search_and_navigation(tmp_path: Path, monkeypatch: pytest.Mon
 
         await pilot.press("r")
         await pilot.pause()
-        assert app.config.preferred_resolution == 720
+        # Select first item (144p) in ResolutionModal
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.config.preferred_resolution == 144
 
         await pilot.press("h")
         await pilot.pause()

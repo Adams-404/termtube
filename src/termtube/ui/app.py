@@ -28,6 +28,51 @@ from termtube.search import SearchEngine, VideoResult
 from termtube.utils import format_user_error, setup_logging
 
 
+class ResolutionModal(ModalScreen[int | None]):
+    """Modal dialog to pick preferred video resolution."""
+
+    BINDINGS = [
+        Binding("escape", "dismiss_none", "Cancel"),
+        Binding("q", "dismiss_none", "Cancel"),
+    ]
+
+    OPTIONS: list[tuple[str, int]] = [
+        ("144p (Lowest bandwidth)", 144),
+        ("240p (Low CPU)", 240),
+        ("360p (Recommended for Konsole)", 360),
+        ("480p (Balanced)", 480),
+        ("720p (HD — Recommended for Kitty)", 720),
+        ("1080p (Full HD — Kitty SHM)", 1080),
+        ("Best available", 0),
+    ]
+
+    def __init__(self, current: int) -> None:
+        super().__init__()
+        self.current = current
+
+    def compose(self) -> ComposeResult:
+        items = [
+            ListItem(
+                Label(f"{'● ' if val == self.current else '  '}{label}"),
+                id=f"res-{val}",
+            )
+            for label, val in self.OPTIONS
+        ]
+        yield Vertical(
+            Label("[b]Select Video Quality[/b]\n[dim]Use Up/Down + Enter, or Esc to cancel[/dim]"),
+            ListView(*items, id="res-list"),
+            id="res-box",
+        )
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        item_id = event.item.id or ""
+        if item_id.startswith("res-"):
+            self.dismiss(int(item_id.removeprefix("res-")))
+
+    def action_dismiss_none(self) -> None:
+        self.dismiss(None)
+
+
 class HelpModal(ModalScreen[None]):
     """Keyboard shortcut reference modal."""
 
@@ -111,13 +156,18 @@ class TermTubeApp(App[None]):
     #audio-bar.visible {
         display: block;
     }
-    #help-box {
+    #help-box, #res-box {
         align: center middle;
         width: 64;
         height: auto;
         border: double $accent;
         background: $surface;
         padding: 1 2;
+    }
+    #res-list {
+        height: auto;
+        max-height: 12;
+        margin-top: 1;
     }
     .error-text {
         color: $error;
@@ -198,6 +248,12 @@ class TermTubeApp(App[None]):
                 "Use [a] for Audio-Only or launch termTube in Kitty.",
                 is_error=False,
             )
+        elif not self.term_caps.kitty_shm:
+            self._set_message(
+                f"Running in {self.term_caps.terminal_name} (inline mode, capped at 20fps for smoothness). "
+                "For full-speed SHM video, run termTube inside Kitty.",
+                is_error=False,
+            )
 
     def _set_message(self, text: str, is_error: bool = False) -> None:
         widget = self.query_one("#status-message", Static)
@@ -211,13 +267,18 @@ class TermTubeApp(App[None]):
         self.push_screen(HelpModal())
 
     def action_cycle_resolution(self) -> None:
-        cur = self.config.preferred_resolution
-        idx = (self.resolution_cycle.index(cur) + 1) % len(self.resolution_cycle) if cur in self.resolution_cycle else 0
-        self.config.preferred_resolution = self.resolution_cycle[idx]
-        save_config(self.config)
-        self.query_one("#status-bar", Static).update(self._format_status_line())
-        label = "Best" if self.config.preferred_resolution == 0 else f"{self.config.preferred_resolution}p"
-        self._set_message(f"Default quality set to {label}")
+        def _on_picked(val: int | None) -> None:
+            if val is None:
+                return
+            self.config.preferred_resolution = val
+            save_config(self.config)
+            self.query_one("#status-bar", Static).update(self._format_status_line())
+            if self.selected_video:
+                self._update_selected_video(self.selected_video)
+            label = "Best" if val == 0 else f"{val}p"
+            self._set_message(f"Default quality set to {label}")
+
+        self.push_screen(ResolutionModal(self.config.preferred_resolution), _on_picked)
 
     def action_show_history(self) -> None:
         items = self.history.recent_played(limit=15)
@@ -281,12 +342,14 @@ class TermTubeApp(App[None]):
 
     def _update_selected_video(self, video: VideoResult) -> None:
         self.selected_video = video
+        res_label = "Best" if self.config.preferred_resolution == 0 else f"{self.config.preferred_resolution}p"
         details = (
             f"[b]{video.title}[/b]\n\n"
             f"Channel:  {video.channel}\n"
             f"Duration: {video.duration_text}\n"
+            f"Quality:  {res_label}  [dim](press r to change)[/dim]\n"
             f"ID:       {video.video_id}\n\n"
-            "[dim]Enter: Play Video  |  a: Audio-Only[/dim]"
+            "[dim]Enter: Play Video  |  a: Audio-Only  |  r: Quality[/dim]"
         )
         self.query_one("#video-details", Static).update(details)
         if self.term_caps.kitty_graphics and video.thumbnail_url:

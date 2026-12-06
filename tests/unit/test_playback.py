@@ -31,6 +31,8 @@ def test_build_mpv_args_konsole_no_shm():
     args = build_mpv_args(stream, "/tmp/test.sock", hw, term)
     assert "--vo=kitty" in args
     assert "--vo-kitty-use-shm=no" in args
+    assert "--vf=fps=20" in args
+    assert "--alang=en,eng,und" in args
 
 
 def test_build_mpv_args_audio_only_works_without_kitty():
