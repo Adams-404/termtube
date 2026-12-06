@@ -3,10 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import os
 import shutil
 import signal
 import tempfile
+
+_PR_SET_PDEATHSIG = 1
+
+
+def _set_parent_death_signal() -> None:
+    """Ask Linux kernel to SIGKILL this child if the parent process dies (e.g. terminal closed)."""
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL)
+    except OSError:
+        pass
 from dataclasses import dataclass
 
 from termtube.extraction.resolver import SelectedStream, SubtitleTrack
@@ -169,6 +181,7 @@ class PlaybackManager:
             stdout=stdio_target,
             stderr=asyncio.subprocess.DEVNULL if (suppress_stdio or stream.audio_only) else None,
             start_new_session=True,
+            preexec_fn=_set_parent_death_signal,
         )
 
         self._ipc = MpvIpcClient(sock_path)

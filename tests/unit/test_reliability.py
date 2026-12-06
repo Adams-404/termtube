@@ -1,7 +1,10 @@
 """Phase 6 reliability tests: repeated playback, socket cleanup, and error recovery."""
 
 import os
+import signal
 import subprocess
+import sys
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -89,3 +92,57 @@ async def test_tui_audio_only_fallback_on_unsupported_terminal(tmp_path: Path, m
         await pilot.press("a")
         await pilot.pause()
         assert app.audio_mgr.start.called
+
+
+def test_mpv_dies_when_parent_is_killed(tmp_path: Path):
+    """Verify PR_SET_PDEATHSIG kills mpv immediately if termtube dies (e.g. terminal closed)."""
+    clip = tmp_path / "pdeath.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=10:duration=15",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-y", str(clip),
+        ],
+        check=True,
+    )
+    pid_file = tmp_path / "mpv.pid"
+    script = (
+        "import asyncio\n"
+        "from termtube.extraction.resolver import SelectedStream\n"
+        "from termtube.hardware.detector import HardwareCapabilities, TerminalCapabilities\n"
+        "from termtube.playback.manager import PlaybackManager\n"
+        "async def run():\n"
+        "  mgr = PlaybackManager()\n"
+        f"  s = SelectedStream({str(clip)!r}, None, 90, 'h264', 'none', False, False)\n"
+        "  t = TerminalCapabilities('kitty', True, True, False, 80, 24, 160, 90)\n"
+        "  await mgr.start(s, HardwareCapabilities(), t, alt_screen=False, suppress_stdio=True, headless_ao=True)\n"
+        f"  open({str(pid_file)!r}, 'w').write(str(mgr._proc.pid))\n"
+        "  await asyncio.sleep(20)\n"
+        "asyncio.run(run())\n"
+    )
+    parent = subprocess.Popen([sys.executable, "-c", script])
+    try:
+        for _ in range(40):
+            if pid_file.exists():
+                break
+            time.sleep(0.1)
+        assert pid_file.exists(), "mpv PID file was not created"
+        mpv_pid = int(pid_file.read_text().strip())
+
+        # Kill parent abruptly (simulating terminal close / SIGKILL)
+        os.kill(parent.pid, signal.SIGKILL)
+        parent.wait(timeout=3)
+        time.sleep(0.3)
+
+        # mpv_pid must be dead (no orphan!)
+        try:
+            os.kill(mpv_pid, 0)
+            alive = True
+        except ProcessLookupError:
+            alive = False
+        assert not alive, f"Orphan mpv process {mpv_pid} survived parent death!"
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+            parent.wait()

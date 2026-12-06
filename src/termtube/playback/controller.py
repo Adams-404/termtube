@@ -74,16 +74,23 @@ async def run_interactive_playback(
     stdin_fd = sys.stdin.fileno() if sys.stdin.isatty() else None
     old_termios = termios.tcgetattr(stdin_fd) if stdin_fd is not None else None
     resized = False
+    hangup = False
 
     def _on_winch(_signum, _frame):
         nonlocal resized
         resized = True
 
+    def _on_hup(_signum, _frame):
+        nonlocal hangup
+        hangup = True
+
     old_winch = signal.signal(signal.SIGWINCH, _on_winch)
+    old_hup = signal.signal(signal.SIGHUP, _on_hup)
 
     try:
         if stdin_fd is not None:
-            tty.setcbreak(stdin_fd)
+            # Raw mode disables ISIG so Ctrl+C arrives immediately as b"\x03"
+            tty.setraw(stdin_fd)
 
         start_pos = 0.0
         retries = 0
@@ -113,17 +120,21 @@ async def run_interactive_playback(
 
             restart_for_res = False
             while mgr.is_running:
+                if hangup:
+                    await mgr.stop(force=True)
+                    return PlaybackSessionResult("user_quit")
+
                 if resized:
                     resized = False
                     await mgr.show_osd("Terminal resized — press R to re-fit resolution if needed", 1500)
 
                 if stdin_fd is not None:
-                    rlist, _, _ = await asyncio.to_thread(select.select, [stdin_fd], [], [], 0.1)
+                    rlist, _, _ = select.select([stdin_fd], [], [], 0)
                     if rlist:
                         ch = os.read(stdin_fd, 3)
                         if ch in (b"q", b"Q", b"\x03"):
                             pos = await mgr.refresh_position()
-                            await mgr.stop()
+                            await mgr.stop(force=True)
                             return PlaybackSessionResult("user_quit", last_position=pos)
                         elif ch == b" ":
                             paused = await mgr.toggle_pause()
@@ -160,8 +171,10 @@ async def run_interactive_playback(
                                 await mgr.stop()
                                 restart_for_res = True
                                 break
+                    else:
+                        await asyncio.sleep(0.03)
                 else:
-                    await asyncio.sleep(0.1)
+                    await asyncio.sleep(0.05)
 
             if restart_for_res:
                 continue
@@ -179,5 +192,6 @@ async def run_interactive_playback(
         return PlaybackSessionResult("user_quit")
     finally:
         signal.signal(signal.SIGWINCH, old_winch)
+        signal.signal(signal.SIGHUP, old_hup)
         await mgr.stop(force=True)
         _restore_terminal(stdin_fd, old_termios)
