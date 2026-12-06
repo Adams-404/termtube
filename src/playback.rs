@@ -119,19 +119,19 @@ impl MpvProcess {
                 "--hwdec-software-fallback=yes".to_string(),
             ]);
 
+            let (target_w, target_h) = compute_kitty_render_dims(
+                stream.height.unwrap_or(480),
+                width_px,
+                video_h_px,
+            );
+
             if !term.kitty_shm {
-                // Send compact 426x240 frames over PTY (3.5x less base64) and let terminal scale to cols x video_rows
-                cmd.args([
-                    "--vf=fps=24",
-                    "--vo-kitty-width=426",
-                    "--vo-kitty-height=240",
-                ]);
-            } else if width_px > 0 && video_h_px > 0 {
-                cmd.args([
-                    format!("--vo-kitty-width={width_px}"),
-                    format!("--vo-kitty-height={video_h_px}"),
-                ]);
+                cmd.arg("--vf=fps=24");
             }
+            cmd.args([
+                format!("--vo-kitty-width={target_w}"),
+                format!("--vo-kitty-height={target_h}"),
+            ]);
 
             if let Some(aurl) = &stream.audio_url {
                 cmd.arg(format!("--audio-file={aurl}"));
@@ -253,6 +253,22 @@ impl Drop for MpvProcess {
         let _ = self.child.start_kill();
         let _ = fs::remove_dir_all(&self.sock_dir);
     }
+}
+
+pub fn compute_kitty_render_dims(stream_height: u32, pane_w_px: u16, pane_h_px: u16) -> (u16, u16) {
+    let h = stream_height.clamp(144, 2160);
+    let w = (h * 16) / 9;
+    let out_w = if pane_w_px > 0 {
+        (w as u16).min(pane_w_px)
+    } else {
+        w as u16
+    };
+    let out_h = if pane_h_px > 0 {
+        (h as u16).min(pane_h_px)
+    } else {
+        h as u16
+    };
+    (out_w.max(160), out_h.max(90))
 }
 
 pub fn rewrite_kitty_bytes(input: &[u8], cols: u16, rows: u16) -> Vec<u8> {
@@ -568,5 +584,12 @@ mod tests {
         let raw = b"\x1b[?1003h\x1b[2J\x1b_Ga=T,f=24,s=426,v=240;AAAA\x1b\\";
         let out = rewrite_kitty_bytes(raw, 105, 22);
         assert_eq!(out, b"\x1b_Ga=T,c=105,r=22,f=24,s=426,v=240;AAAA\x1b\\");
+    }
+
+    #[test]
+    fn test_compute_kitty_render_dims_scales_with_resolution() {
+        assert_eq!(compute_kitty_render_dims(240, 1280, 720), (426, 240));
+        assert_eq!(compute_kitty_render_dims(480, 1280, 720), (853, 480));
+        assert_eq!(compute_kitty_render_dims(1080, 960, 500), (960, 500));
     }
 }
