@@ -7,7 +7,10 @@ use std::fs;
 use std::io::{stdout, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::time::Duration;
+
+static STDOUT_LOCK: Mutex<()> = Mutex::new(());
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::process::{Child, ChildStdout, Command};
@@ -281,19 +284,24 @@ async fn forward_kitty_stdout(mut mpv_out: ChildStdout, cols: u16, rows: u16) {
             break;
         }
         carry.extend_from_slice(&buf[..n]);
-        // Keep last 8 bytes in carry in case an escape sequence spans a read boundary
-        let split_at = carry.len().saturating_sub(8);
-        if split_at > 0 {
-            let rewritten = rewrite_kitty_bytes(&carry[..split_at], cols, rows);
-            let mut out = stdout();
-            if out.write_all(&rewritten).is_err() || out.flush().is_err() {
-                break;
+        // Only flush up to the end of the last complete APC terminator (\x1b\)
+        // so draw_playback_hud() can never interleave mid-escape-sequence.
+        if let Some(pos) = carry.windows(2).rposition(|w| w == b"\x1b\\") {
+            let end = pos + 2;
+            let rewritten = rewrite_kitty_bytes(&carry[..end], cols, rows);
+            {
+                let _guard = STDOUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let mut out = stdout();
+                if out.write_all(&rewritten).is_err() || out.flush().is_err() {
+                    break;
+                }
             }
-            carry.drain(..split_at);
+            carry.drain(..end);
         }
     }
     if !carry.is_empty() {
         let rewritten = rewrite_kitty_bytes(&carry, cols, rows);
+        let _guard = STDOUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = stdout();
         let _ = out.write_all(&rewritten);
         let _ = out.flush();
@@ -301,6 +309,7 @@ async fn forward_kitty_stdout(mut mpv_out: ChildStdout, cols: u16, rows: u16) {
 }
 
 pub fn cleanup_kitty_graphics() {
+    let _guard = STDOUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = stdout();
     let _ = out.write_all(b"\x1b_Ga=d,d=A,q=2;\x1b\\\x1b[0m\x1b[?25h");
     let _ = out.flush();
@@ -352,6 +361,7 @@ fn draw_playback_hud(
 
     let r1 = rows - 1;
     let r2 = rows;
+    let _guard = STDOUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut out = stdout();
     let _ = write!(
         out,
