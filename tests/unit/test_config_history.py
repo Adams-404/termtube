@@ -22,7 +22,7 @@ def test_config_corrupt_falls_back_to_defaults(tmp_path: Path):
     cfg_path = tmp_path / "bad.json"
     cfg_path.write_text("{not valid json", encoding="utf-8")
     loaded = load_config(cfg_path)
-    assert loaded.preferred_resolution == 360
+    assert loaded.preferred_resolution == 480
 
 
 def test_history_search_and_played(tmp_path: Path):

@@ -96,6 +96,9 @@ def build_mpv_args(
         args.extend(
             [
                 "--vo=kitty",
+                "--profile=sw-fast",
+                "--framedrop=vo",
+                "--zimg-threads=2",
                 f"--vo-kitty-use-shm={'yes' if term_caps.kitty_shm else 'no'}",
                 f"--vo-kitty-alt-screen={'yes' if alt_screen else 'no'}",
                 f"--vo-kitty-cols={max(1, term_caps.cols)}",

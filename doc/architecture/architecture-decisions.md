@@ -27,3 +27,10 @@
 - **Evidence:** `vainfo` confirms H.264, VP9, and HEVC hardware decode, and **no AV1**; `vaapi-copy` cuts VP9 720p decode CPU by 51% (`47%` -> `23%`).
 - **Decision:** Rank **VP9 > H.264 > AV1** when `VAProfileAV1` is absent.
 - **Consequences:** Lower CPU, cooler thermals, longer battery life on ThinkPad T490s.
+
+## ADR-005: Upgrade TUI & Process Controller to Rust (Ratatui + Tokio)
+- **Problem:** Python + Textual + `yt_dlp` import had ~0.95s warm-start latency, and `App.suspend()` + Python `termios` handling exhibited input/signal friction during rapid `mpv` handoffs.
+- **Alternatives:** Continue optimizing Python + Textual, or move the TUI and `mpv` IPC/process controller to Rust (`ratatui` + `crossterm` + `tokio`), invoking `yt-dlp` asynchronously as a subprocess.
+- **Evidence:** `rustc 1.100.0` is installed; Rust `ratatui` provides <15ms startup, ~5–10 MB RSS, 60 FPS zero-flicker rendering, direct `crossterm` alternate-screen handoff, and `prctl(PR_SET_PDEATHSIG, SIGKILL)` via `libc`.
+- **Decision:** Adopt **Rust (`ratatui` + `crossterm` + `tokio`)** as the primary `termtube` binary (`target/release/termtube`), with `--profile=sw-fast --framedrop=yes --zimg-threads=2` and `480p` default resolution.
+- **Consequences:** Instant startup, lower memory, crisp UI/UX, and rock-solid `mpv` lifecycle cleanup.

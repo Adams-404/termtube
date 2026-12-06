@@ -12,7 +12,7 @@ from pathlib import Path
 class AppConfig:
     """User preferences stored locally without telemetry or plain-text secrets."""
 
-    preferred_resolution: int = 360  # 0 means Best available
+    preferred_resolution: int = 480  # 0 means Best available
     preferred_audio_quality: str = "best"
     default_volume: int = 100
     default_audio_only: bool = False
