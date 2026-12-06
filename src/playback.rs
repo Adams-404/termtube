@@ -8,9 +8,9 @@ use std::io::{stdout, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
-use tokio::process::{Child, Command};
+use tokio::process::{Child, ChildStdout, Command};
 
 use crate::detector::{get_terminal_dimensions, HardwareCapabilities, TerminalCapabilities};
 use crate::youtube::{format_duration, select_stream, ResolvedMedia, SelectedStream};
@@ -61,6 +61,8 @@ impl MpvProcess {
         let mut cmd = Command::new("mpv");
         cmd.args([
             "--no-config".to_string(),
+            "--really-quiet".to_string(),
+            "--msg-level=all=no".to_string(),
             format!("--input-ipc-server={}", sock_path.display()),
             "--no-input-terminal".to_string(),
             "--keep-open=no".to_string(),
@@ -115,10 +117,13 @@ impl MpvProcess {
             ]);
 
             if !term.kitty_shm {
-                // Konsole inline base64: cap to 15fps so PTY doesn't choke, but fit full pane!
-                cmd.arg("--vf=fps=15");
-            }
-            if width_px > 0 && video_h_px > 0 {
+                // Send compact 426x240 frames over PTY (3.5x less base64) and let terminal scale to cols x video_rows
+                cmd.args([
+                    "--vf=fps=24",
+                    "--vo-kitty-width=426",
+                    "--vo-kitty-height=240",
+                ]);
+            } else if width_px > 0 && video_h_px > 0 {
                 cmd.args([
                     format!("--vo-kitty-width={width_px}"),
                     format!("--vo-kitty-height={video_h_px}"),
@@ -131,7 +136,9 @@ impl MpvProcess {
             if let Some(surl) = sub_url {
                 cmd.arg(format!("--sub-file={surl}"));
             }
-            cmd.stdin(Stdio::null());
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
         }
 
         cmd.arg(primary_url);
@@ -144,9 +151,17 @@ impl MpvProcess {
             });
         }
 
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn mpv: {e}"))?;
+
+        if !stream.audio_only {
+            if let Some(mpv_stdout) = child.stdout.take() {
+                let (c, r, _, _) = get_terminal_dimensions();
+                let vr = r.saturating_sub(2).max(4);
+                tokio::spawn(forward_kitty_stdout(mpv_stdout, c.max(1), vr));
+            }
+        }
 
         let mut proc = Self {
             child,
@@ -234,6 +249,54 @@ impl Drop for MpvProcess {
     fn drop(&mut self) {
         let _ = self.child.start_kill();
         let _ = fs::remove_dir_all(&self.sock_dir);
+    }
+}
+
+pub fn rewrite_kitty_bytes(input: &[u8], cols: u16, rows: u16) -> Vec<u8> {
+    let needle = b"\x1b_Ga=T,";
+    let replacement = format!("\x1b_Ga=T,c={cols},r={rows},").into_bytes();
+    let mut out = Vec::with_capacity(input.len() + 64);
+    let mut i = 0;
+    while i < input.len() {
+        if input[i..].starts_with(needle) {
+            out.extend_from_slice(&replacement);
+            i += needle.len();
+        } else if input[i..].starts_with(b"\x1b[?1003h") {
+            i += 8;
+        } else if input[i..].starts_with(b"\x1b[2J") {
+            i += 4;
+        } else {
+            out.push(input[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+async fn forward_kitty_stdout(mut mpv_out: ChildStdout, cols: u16, rows: u16) {
+    let mut buf = vec![0u8; 65536];
+    let mut carry: Vec<u8> = Vec::new();
+    while let Ok(n) = mpv_out.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        carry.extend_from_slice(&buf[..n]);
+        // Keep last 8 bytes in carry in case an escape sequence spans a read boundary
+        let split_at = carry.len().saturating_sub(8);
+        if split_at > 0 {
+            let rewritten = rewrite_kitty_bytes(&carry[..split_at], cols, rows);
+            let mut out = stdout();
+            if out.write_all(&rewritten).is_err() || out.flush().is_err() {
+                break;
+            }
+            carry.drain(..split_at);
+        }
+    }
+    if !carry.is_empty() {
+        let rewritten = rewrite_kitty_bytes(&carry, cols, rows);
+        let mut out = stdout();
+        let _ = out.write_all(&rewritten);
+        let _ = out.flush();
     }
 }
 
@@ -484,4 +547,16 @@ pub async fn run_video_playback(
     cleanup_kitty_graphics();
     let _ = enable_raw_mode();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_rewrite_kitty_bytes_injects_cols_rows_and_strips_clear() {
+        let raw = b"\x1b[?1003h\x1b[2J\x1b_Ga=T,f=24,s=426,v=240;AAAA\x1b\\";
+        let out = rewrite_kitty_bytes(raw, 105, 22);
+        assert_eq!(out, b"\x1b_Ga=T,c=105,r=22,f=24,s=426,v=240;AAAA\x1b\\");
+    }
 }

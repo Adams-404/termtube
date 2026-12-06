@@ -96,7 +96,7 @@ impl AppState {
         } else if !term.kitty_shm {
             (
                 format!(
-                    "{} inline mode (15fps PTY cap). Press [K] to open in Kitty for smooth SHM!",
+                    "{} inline mode (426x240 scaled to pane, 24fps).",
                     term.terminal_name
                 ),
                 false,
