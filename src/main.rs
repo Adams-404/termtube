@@ -78,6 +78,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::process::exit(run_check_deps());
     }
 
+    if args.iter().any(|a| a == "--kitty") {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = StdCommand::new("kitty")
+                .args(["--title", "termTube", "-e", &exe.to_string_lossy()])
+                .spawn();
+            return Ok(());
+        }
+    }
+
     for req in ["mpv", "yt-dlp"] {
         if check_bin(req).is_none() {
             eprintln!("Missing required dependency: {req}. Run `termtube --check-deps`.");
@@ -347,6 +356,19 @@ async fn run_event_loop(
                     }
                     KeyCode::Char('h' | 'H') => {
                         app.modal = ModalMode::Help;
+                    }
+                    KeyCode::Char('K') => {
+                        if !app.term.kitty_shm && check_bin("kitty").is_some() {
+                            if let Ok(exe) = std::env::current_exe() {
+                                if let Some(mut m) = audio_mpv.take() {
+                                    m.force_kill().await;
+                                }
+                                let _ = StdCommand::new("kitty")
+                                    .args(["--title", "termTube", "-e", &exe.to_string_lossy()])
+                                    .spawn();
+                                break;
+                            }
+                        }
                     }
                     KeyCode::Char('r' | 'R') => {
                         app.modal = ModalMode::QualityPicker;

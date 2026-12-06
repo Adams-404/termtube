@@ -1,7 +1,6 @@
 use crossterm::{
     event::{self, Event, KeyCode, KeyModifiers},
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
-    ExecutableCommand,
+    terminal::{disable_raw_mode, enable_raw_mode},
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -13,8 +12,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 
-use crate::detector::{HardwareCapabilities, TerminalCapabilities};
-use crate::youtube::{select_stream, ResolvedMedia, SelectedStream};
+use crate::detector::{get_terminal_dimensions, HardwareCapabilities, TerminalCapabilities};
+use crate::youtube::{format_duration, select_stream, ResolvedMedia, SelectedStream};
 
 const HELP_OSD: &str = "Controls: [Space] Pause  [Left/Right] Seek ±5s  [Up/Down] Vol ±5%  [M] Mute  [S] Subtitles  [R] Cycle Res  [H] Help  [Q / Ctrl+C] Back";
 
@@ -88,6 +87,14 @@ impl MpvProcess {
                     term.terminal_name
                 ));
             }
+            let (cols, rows, width_px, height_px) = get_terminal_dimensions();
+            let video_rows = rows.saturating_sub(2).max(4);
+            let video_h_px = if height_px > 0 && rows > 0 {
+                ((height_px as u32 * video_rows as u32) / rows as u32) as u16
+            } else {
+                0
+            };
+
             cmd.args([
                 "--vo=kitty".to_string(),
                 "--profile=sw-fast".to_string(),
@@ -97,33 +104,24 @@ impl MpvProcess {
                     "--vo-kitty-use-shm={}",
                     if term.kitty_shm { "yes" } else { "no" }
                 ),
-                "--vo-kitty-alt-screen=yes".to_string(),
-                format!("--vo-kitty-cols={}", term.cols.max(1)),
-                format!("--vo-kitty-rows={}", term.rows.max(1)),
+                "--vo-kitty-alt-screen=no".to_string(),
+                "--vo-kitty-config-clear=no".to_string(),
+                "--vo-kitty-left=1".to_string(),
+                "--vo-kitty-top=1".to_string(),
+                format!("--vo-kitty-cols={}", cols.max(1)),
+                format!("--vo-kitty-rows={video_rows}"),
                 format!("--hwdec={}", hw.preferred_hwdec()),
                 "--hwdec-software-fallback=yes".to_string(),
             ]);
 
             if !term.kitty_shm {
-                cmd.arg("--vf=fps=20");
-                let w_cap = if term.width_px > 0 {
-                    term.width_px.min(640)
-                } else {
-                    640
-                };
-                let h_cap = if term.height_px > 0 {
-                    term.height_px.min(360)
-                } else {
-                    360
-                };
+                // Konsole inline base64: cap to 15fps so PTY doesn't choke, but fit full pane!
+                cmd.arg("--vf=fps=15");
+            }
+            if width_px > 0 && video_h_px > 0 {
                 cmd.args([
-                    format!("--vo-kitty-width={w_cap}"),
-                    format!("--vo-kitty-height={h_cap}"),
-                ]);
-            } else if term.width_px > 0 && term.height_px > 0 {
-                cmd.args([
-                    format!("--vo-kitty-width={}", term.width_px),
-                    format!("--vo-kitty-height={}", term.height_px),
+                    format!("--vo-kitty-width={width_px}"),
+                    format!("--vo-kitty-height={video_h_px}"),
                 ]);
             }
 
@@ -245,6 +243,60 @@ pub fn cleanup_kitty_graphics() {
     let _ = out.flush();
 }
 
+fn draw_playback_hud(
+    cols: u16,
+    rows: u16,
+    paused: bool,
+    muted: bool,
+    pos: f64,
+    dur: f64,
+    height: u32,
+    vcodec: &str,
+    volume: u32,
+    sub_label: Option<&str>,
+) {
+    if rows < 4 {
+        return;
+    }
+    let state_icon = if paused { "⏸" } else { "▶" };
+    let mute_str = if muted { " [MUTED]" } else { "" };
+    let pos_str = format_duration(Some(pos));
+    let dur_str = if dur > 0.0 {
+        format_duration(Some(dur))
+    } else {
+        "--:--".to_string()
+    };
+    let ratio = if dur > 0.0 {
+        (pos / dur).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let bar_w = 24usize;
+    let filled = (ratio * bar_w as f64).round() as usize;
+    let bar: String = "█".repeat(filled) + &"░".repeat(bar_w.saturating_sub(filled));
+    let sub_info = sub_label
+        .map(|s| format!(" | Sub: {s}"))
+        .unwrap_or_default();
+
+    let line1 = format!(
+        " {state_icon} {pos_str} / {dur_str} [{bar}]  {height}p ({vcodec}) | Vol: {volume}%{mute_str}{sub_info}"
+    );
+    let line2 = " [Space] Pause  [←/→] Seek ±5s  [↑/↓] Vol  [M] Mute  [S] Subs  [R] Quality  [H] Help  [Q/Ctrl+C] Back";
+
+    let w = cols as usize;
+    let l1_trunc: String = line1.chars().take(w).collect();
+    let l2_trunc: String = line2.chars().take(w).collect();
+
+    let r1 = rows - 1;
+    let r2 = rows;
+    let mut out = stdout();
+    let _ = write!(
+        out,
+        "\x1b[s\x1b[{r1};1H\x1b[48;5;236m\x1b[97m{l1_trunc:<w$}\x1b[0m\x1b[{r2};1H\x1b[48;5;234m\x1b[36m{l2_trunc:<w$}\x1b[0m\x1b[u"
+    );
+    let _ = out.flush();
+}
+
 pub async fn run_video_playback(
     media: &ResolvedMedia,
     initial_height: Option<u32>,
@@ -252,10 +304,12 @@ pub async fn run_video_playback(
     term: &TerminalCapabilities,
     volume: &mut u32,
 ) -> Result<(), String> {
-    // Suspend Ratatui TUI cleanly
-    let _ = disable_raw_mode();
-    let _ = stdout().execute(LeaveAlternateScreen);
     cleanup_kitty_graphics();
+    {
+        let mut out = stdout();
+        let _ = out.write_all(b"\x1b[2J\x1b[H\x1b[?25l");
+        let _ = out.flush();
+    }
 
     let heights = media.available_heights();
     let mut current_height = initial_height;
@@ -264,6 +318,7 @@ pub async fn run_video_playback(
     let mut result = Ok(());
 
     'outer: loop {
+        let (cols, rows, _, _) = get_terminal_dimensions();
         let sub_url = sub_idx.and_then(|i| media.subtitles.get(i)).map(|s| s.url.as_str());
         let stream = select_stream(media, current_height, hw, false, !term.kitty_shm)?;
         let mut mpv = MpvProcess::spawn(
@@ -277,24 +332,51 @@ pub async fn run_video_playback(
         )
         .await?;
 
-        mpv.show_osd(
-            &format!(
-                "{} [{}p {}] — Press H for help, Q/Ctrl+C to exit",
-                media.title,
-                stream.height.unwrap_or(0),
-                stream.vcodec
-            ),
-            2500,
-        )
-        .await;
-
         let _ = enable_raw_mode();
         let mut paused = false;
+        let mut muted = false;
+        let mut pos = start_pos;
+        let mut dur = 0.0;
+        let mut tick = 0u32;
+
+        draw_playback_hud(
+            cols,
+            rows,
+            paused,
+            muted,
+            pos,
+            dur,
+            stream.height.unwrap_or(0),
+            &stream.vcodec,
+            *volume,
+            sub_idx.and_then(|i| media.subtitles.get(i)).map(|s| s.lang.as_str()),
+        );
 
         loop {
             if !mpv.is_running() {
                 break;
             }
+            if tick % 8 == 0 {
+                pos = mpv.get_time_pos().await;
+                if dur <= 0.0 {
+                    dur = mpv.get_duration().await;
+                }
+                let (c_now, r_now, _, _) = get_terminal_dimensions();
+                draw_playback_hud(
+                    c_now,
+                    r_now,
+                    paused,
+                    muted,
+                    pos,
+                    dur,
+                    stream.height.unwrap_or(0),
+                    &stream.vcodec,
+                    *volume,
+                    sub_idx.and_then(|i| media.subtitles.get(i)).map(|s| s.lang.as_str()),
+                );
+            }
+            tick = tick.wrapping_add(1);
+
             if event::poll(Duration::from_millis(30)).unwrap_or(false) {
                 if let Ok(Event::Key(key)) = event::read() {
                     let ctrl_c = key.code == KeyCode::Char('c')
@@ -307,28 +389,30 @@ pub async fn run_video_playback(
                         KeyCode::Char(' ') => {
                             let _ = mpv.command(json!(["cycle", "pause"])).await;
                             paused = !paused;
-                            mpv.show_osd(if paused { "Paused" } else { "Playing" }, 1000)
-                                .await;
+                            tick = 0;
                         }
                         KeyCode::Right => {
                             let _ = mpv.command(json!(["seek", 5, "relative"])).await;
+                            tick = 0;
                         }
                         KeyCode::Left => {
                             let _ = mpv.command(json!(["seek", -5, "relative"])).await;
+                            tick = 0;
                         }
                         KeyCode::Up => {
                             *volume = (*volume + 5).min(150);
                             let _ = mpv.command(json!(["set_property", "volume", *volume])).await;
-                            mpv.show_osd(&format!("Volume: {}%", *volume), 1000).await;
+                            tick = 0;
                         }
                         KeyCode::Down => {
                             *volume = volume.saturating_sub(5);
                             let _ = mpv.command(json!(["set_property", "volume", *volume])).await;
-                            mpv.show_osd(&format!("Volume: {}%", *volume), 1000).await;
+                            tick = 0;
                         }
                         KeyCode::Char('m' | 'M') => {
                             let _ = mpv.command(json!(["cycle", "mute"])).await;
-                            mpv.show_osd("Toggled Mute", 1000).await;
+                            muted = !muted;
+                            tick = 0;
                         }
                         KeyCode::Char('h' | 'H') => {
                             mpv.show_osd(HELP_OSD, 4000).await;
@@ -355,14 +439,15 @@ pub async fn run_video_playback(
                                         mpv.show_osd(&format!("Subtitles: {}", tr.name), 1500).await;
                                     }
                                 }
+                                tick = 0;
                             }
                         }
                         KeyCode::Char('r' | 'R') => {
                             if !heights.is_empty() {
                                 current_height = match current_height {
                                     Some(ch) => {
-                                        if let Some(pos) = heights.iter().position(|&h| h == ch) {
-                                            Some(heights[(pos + 1) % heights.len()])
+                                        if let Some(pos_i) = heights.iter().position(|&h| h == ch) {
+                                            Some(heights[(pos_i + 1) % heights.len()])
                                         } else {
                                             Some(heights[0])
                                         }
@@ -370,12 +455,10 @@ pub async fn run_video_playback(
                                     None => Some(heights[0]),
                                 };
                                 start_pos = mpv.get_time_pos().await;
-                                mpv.show_osd(
-                                    &format!("Switching to {}p...", current_height.unwrap_or(480)),
-                                    1200,
-                                )
-                                .await;
                                 mpv.force_kill().await;
+                                let mut out = stdout();
+                                let _ = out.write_all(b"\x1b_Ga=d,d=A,q=2;\x1b\\\x1b[2J\x1b[H");
+                                let _ = out.flush();
                                 continue 'outer;
                             }
                         }
@@ -387,7 +470,6 @@ pub async fn run_video_playback(
             }
         }
 
-        // Normal EOF or exit
         let status = mpv.child.wait().await;
         mpv.force_kill().await;
         if let Ok(st) = status {
@@ -400,7 +482,6 @@ pub async fn run_video_playback(
 
     let _ = disable_raw_mode();
     cleanup_kitty_graphics();
-    let _ = stdout().execute(EnterAlternateScreen);
     let _ = enable_raw_mode();
     result
 }
