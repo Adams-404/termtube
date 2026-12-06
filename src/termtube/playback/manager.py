@@ -57,6 +57,8 @@ def build_mpv_args(
         f"--input-ipc-server={socket_path}",
         "--no-input-terminal",
         "--keep-open=no",
+        "--demuxer-max-bytes=32MiB",
+        "--demuxer-max-back-bytes=16MiB",
         f"--volume={max(0, min(150, int(volume)))}",
     ]
 
@@ -86,6 +88,7 @@ def build_mpv_args(
                 f"--vo-kitty-rows={max(1, term_caps.rows)}",
                 f"--hwdec={hw_caps.preferred_hwdec}",
                 "--hwdec-software-fallback=yes",
+                "--sws-scaler=fast-bilinear",
             ]
         )
         if term_caps.width_px > 0 and term_caps.height_px > 0:
