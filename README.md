@@ -85,7 +85,14 @@ All numbers below were measured directly on target hardware (see [doc/benchmarks
 sudo dnf install mpv yt-dlp ffmpeg libva-utils intel-media-driver
 ```
 
-### Build & Run
+### Global Install via npm (Recommended)
+```bash
+npm install -g @adams-404/termtube
+termtube --check-deps
+termtube
+```
+
+### Build & Run from Source (Fedora / Linux)
 ```bash
 git clone https://github.com/Adams-404/termtube.git
 cd termtube

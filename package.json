@@ -1,0 +1,47 @@
+{
+  "name": "@adams-404/termtube",
+  "version": "0.2.0",
+  "description": "Blazing-fast terminal-native YouTube search and media player written in Rust",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Adams-404/termtube.git"
+  },
+  "keywords": [
+    "youtube",
+    "terminal",
+    "tui",
+    "mpv",
+    "kitty",
+    "ratatui",
+    "rust",
+    "media-player"
+  ],
+  "os": [
+    "linux"
+  ],
+  "bin": {
+    "termtube": "bin/termtube.js"
+  },
+  "scripts": {
+    "postinstall": "node scripts/npm-postinstall.js"
+  },
+  "files": [
+    "bin/termtube.js",
+    "scripts/npm-postinstall.js",
+    "Cargo.toml",
+    "Cargo.lock",
+    "src/main.rs",
+    "src/ui.rs",
+    "src/playback.rs",
+    "src/youtube.rs",
+    "src/detector.rs",
+    "src/config.rs",
+    "src/history.rs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

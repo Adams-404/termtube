@@ -29,9 +29,9 @@ ENV/
 # Rust
 target/
 Cargo.lock
+bin/termtube-native
 
 # Go
-bin/
 
 # Logs & temp
 *.log
