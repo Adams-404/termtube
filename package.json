@@ -1,5 +1,5 @@
 {
-  "name": "@adams-404/termtube",
+  "name": "termtube-cli",
   "version": "0.2.0",
   "description": "Blazing-fast terminal-native YouTube search and media player written in Rust",
   "license": "MIT",

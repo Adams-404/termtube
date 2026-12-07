@@ -87,7 +87,7 @@ sudo dnf install mpv yt-dlp ffmpeg libva-utils intel-media-driver
 
 ### Global Install via npm (Recommended)
 ```bash
-npm install -g @adams-404/termtube
+npm install -g termtube-cli
 termtube --check-deps
 termtube
 ```

@@ -9,7 +9,7 @@ const binPath = path.join(__dirname, "termtube-native");
 
 if (!fs.existsSync(binPath)) {
   console.error("termtube native binary not found at:", binPath);
-  console.error("Try reinstalling with: npm install -g @adams-404/termtube");
+  console.error("Try reinstalling with: npm install -g termtube-cli");
   process.exit(1);
 }
 
